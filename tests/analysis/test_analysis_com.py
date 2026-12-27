@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 import numpy as np
 from scipy import ndimage
@@ -6,7 +8,7 @@ from libertem.io.dataset.memory import MemoryDataSet
 
 from utils import _mk_random
 
-from libertem.analysis.com import apply_correction, guess_corrections
+from libertem.analysis.com import apply_correction, guess_corrections, ParameterGuessProc
 
 
 @pytest.fixture
@@ -566,6 +568,51 @@ def test_com_parameter_guess(lt_ctx, roi):
     assert g_flip_y is False
     assert np.allclose(g_cy, 0)
     assert np.allclose(g_cx, -1)
+
+
+@pytest.mark.parametrize('scan_rotation', (0., 30., -60.))
+@pytest.mark.parametrize('flip_y', (False, True))
+async def test_com_guess_proc_existing_correction(lt_ctx, scan_rotation, flip_y):
+    """
+    The guess from the GUI is in absolute values, so it should not depend on
+    the corrections that were already active for the CoM result.
+    """
+    # Same data as data_fliprot in test_com_parameter_guess(),
+    # i.e. it needs flip_y=True and scan_rotation=90
+    data = np.zeros((5, 5, 5, 5), dtype=np.float32)
+    for i in range(3):
+        for j in range(3):
+            data[i+1, j+1, 3-j, 3-i] = 1
+    data[0, :, 2, 2] = 1
+    data[4, :, 2, 2] = 1
+    data[:, 0, 2, 2] = 1
+    data[:, 4, 2, 2] = 1
+
+    analysis = lt_ctx.create_com_analysis(
+        dataset=MemoryDataSet(data=data, sig_dims=2),
+        cy=3, cx=1, scan_rotation=scan_rotation, flip_y=flip_y,
+    )
+    results = lt_ctx.run(analysis)
+
+    async def run_sync(fn, *args):
+        return fn(*args)
+
+    rpc_context = SimpleNamespace(
+        get_compound_analysis=lambda: {"details": {"analyses": ["com"]}},
+        get_analysis_details=lambda _: {
+            "analysis": "com", "details": {"analysisType": "CENTER_OF_MASS"},
+        },
+        have_analysis_results=lambda _: True,
+        get_analysis_results=lambda _: SimpleNamespace(
+            results=results, details={"parameters": analysis.parameters},
+        ),
+        run_sync=run_sync,
+    )
+    guess = (await ParameterGuessProc()(rpc_context))["guess"]
+
+    assert guess["flip_y"] is True
+    assert guess["scan_rotation"] % 360 == 90
+    assert np.allclose((guess["cy"], guess["cx"]), 2)
 
 
 def test_apply_correction():

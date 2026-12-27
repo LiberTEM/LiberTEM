@@ -167,6 +167,11 @@ class ParameterGuessProc:
         # run into any nasty synchronization issues, for example, if state goes
         # stale after the guess button was clicked.
         flip_y = bool(old_params["flip_y"]) != bool(guess.flip_y)
+        # The guess is applied on top of the old correction. Flipping reverses
+        # the direction of a rotation that was applied before it.
+        old_rotation = old_params["scan_rotation"]
+        if guess.flip_y:
+            old_rotation = -old_rotation
         backtransformed = apply_correction(
             y_centers=np.array((guess.cy, )),
             x_centers=np.array((guess.cx, )),
@@ -179,7 +184,7 @@ class ParameterGuessProc:
             'guess': {
                 'cx': backtransformed[1][0] + old_params["cx"],
                 'cy': backtransformed[0][0] + old_params["cy"],
-                'scan_rotation': guess.scan_rotation + old_params["scan_rotation"],
+                'scan_rotation': guess.scan_rotation + old_rotation,
                 'flip_y': flip_y,
             },
         }

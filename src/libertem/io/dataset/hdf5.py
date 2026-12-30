@@ -886,7 +886,12 @@ class H5Partition(Partition):
     def get_locations(self):
         return None
 
-    def get_macrotile(self, dest_dtype="float32", roi=None):
+    def get_macrotile(
+        self,
+        dest_dtype="float32",
+        roi=None,
+        array_backend: ArrayBackend | None = None,
+    ):
         '''
         Return a single tile for the entire partition.
 
@@ -913,7 +918,7 @@ class H5Partition(Partition):
         '''
 
         tileshape = self.shape
-        if self._chunks is not None:
+        if roi is None and self._chunks is not None:
             tileshape = self._chunks
 
         tiling_scheme = TilingScheme.make_for_shape(
@@ -921,21 +926,19 @@ class H5Partition(Partition):
             dataset_shape=self.meta.shape,
         )
 
-        data = zeros_aligned(self.slice.adjust_for_roi(roi).shape, dtype=dest_dtype)
+        part_slice = self.slice.adjust_for_roi(roi)
+        data = zeros_aligned(part_slice.shape, dtype=dest_dtype)
 
         for tile in self.get_tiles(
             tiling_scheme=tiling_scheme,
             dest_dtype=dest_dtype,
             roi=roi,
+            array_backend=array_backend,
         ):
-            rel_slice = tile.tile_slice.shift(self.slice)
+            rel_slice = tile.tile_slice.shift(part_slice)
             data[rel_slice.get()] = tile.data
-        tile_slice = Slice(
-            origin=(self.slice.origin[0], 0, 0),
-            shape=Shape(data.shape, sig_dims=2),
-        )
         return DataTile(
             data,
-            tile_slice=tile_slice,
+            tile_slice=part_slice,
             scheme_idx=0,
         )

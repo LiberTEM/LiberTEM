@@ -177,6 +177,13 @@
         "orcid": "0000-0002-8967-4911"
     },
     {
+        "displayname": "Junhao Chen",
+        "authorname": "Chen, Junhao",
+        "affiliation": "Tsinghua Shenzhen International Graduate School",
+        "github": "yisuanwang",
+        "contribution": "Fix HDF5 get_macrotile array_backend and ROI slicing for Dask integration"
+    },
+    {
         "displayname": "Knut Müller-Caspary",
         "authorname": "Müller-Caspary, Knut",
         "affiliation": "Jülich Research Centre, Ernst Ruska Centre",

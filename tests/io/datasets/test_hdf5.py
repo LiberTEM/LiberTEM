@@ -10,6 +10,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 import pytest
 import h5py
+from sparseconverter import CUDA, NUMPY, SCIPY_CSR, SPARSE_COO
 
 from libertem.io.dataset.hdf5 import H5DataSet
 from libertem.analysis.sum import SumAnalysis
@@ -688,6 +689,131 @@ def test_hdf5_macrotile_empty_roi(lt_ctx, hdf5_ds_1):
         m0.data,
         0,
     )
+
+
+@pytest.mark.parametrize("array_backend", [None, NUMPY, CUDA])
+def test_hdf5_macrotile_array_backend(lt_ctx, hdf5_ds_1, array_backend):
+    with hdf5_ds_1.get_reader().get_h5ds() as h5ds:
+        expected = h5ds[:].reshape(hdf5_ds_1.shape.flatten_nav())
+    p0 = next(hdf5_ds_1.get_partitions())
+    m0 = p0.get_macrotile(array_backend=array_backend)
+    assert isinstance(m0.data, np.ndarray)
+    assert m0.tile_slice == p0.slice
+    assert_allclose(m0.data, expected)
+
+
+@pytest.mark.parametrize("array_backend", [SCIPY_CSR, SPARSE_COO])
+@pytest.mark.parametrize("empty_roi", [False, True])
+def test_hdf5_macrotile_unsupported_backend(lt_ctx, hdf5_ds_1, array_backend, empty_roi):
+    roi = np.zeros(hdf5_ds_1.shape.nav, dtype=bool) if empty_roi else None
+    p0 = next(hdf5_ds_1.get_partitions())
+    with pytest.raises(AssertionError):
+        p0.get_macrotile(roi=roi, array_backend=array_backend)
+
+
+@pytest.mark.parametrize("as_sparse", [False, True])
+def test_hdf5_macrotile_multi_partition_roi(lt_ctx, tmpdir_factory, as_sparse):
+    datadir = tmpdir_factory.mktemp('data')
+    filename = os.path.join(datadir, 'macrotile-multi-roi.h5')
+    data = _mk_random((16, 16, 4, 4), dtype=np.float32)
+
+    with h5py.File(filename, "w") as f:
+        f.create_dataset("data", data=data)
+
+    frame_bytes = 4 * 4 * np.dtype(np.float32).itemsize
+    ds = lt_ctx.load("hdf5", path=filename, target_size=64 * frame_bytes)
+    partitions = list(ds.get_partitions())
+    assert len(partitions) == 4
+
+    # Leave partition 1 completely empty while selecting frames in partitions 0, 2, 3
+    roi = np.zeros((16, 16), dtype=bool)
+    roi[0, [1, 5]] = True
+    roi[8, [0, 7, 15]] = True
+    roi[15, 3] = True
+    roi_arg = roi_as_sparse(roi) if as_sparse else roi
+
+    flat_data = data.reshape(-1, 4, 4)
+    flat_roi = roi.reshape(-1)
+    collected = []
+    for p in partitions:
+        m = p.get_macrotile(roi=roi_arg)
+        expected_slice = p.slice.adjust_for_roi(roi)
+        assert m.tile_slice == expected_slice
+        start = p.slice.origin[0]
+        stop = start + p.slice.shape[0]
+        expected_part = flat_data[start:stop][flat_roi[start:stop]]
+        assert_allclose(m.data, expected_part)
+        collected.append(m.data)
+
+    assert collected[1].shape == (0, 4, 4)
+    assert_allclose(np.concatenate(collected, axis=0), data[roi])
+
+
+def test_hdf5_macrotile_chunked_roi(lt_ctx, tmpdir_factory):
+    datadir = tmpdir_factory.mktemp('data')
+    filename = os.path.join(datadir, 'macrotile-chunked.h5')
+    data = _mk_random((8, 8, 8, 8), dtype=np.float32)
+
+    with h5py.File(filename, "w") as f:
+        f.create_dataset("data", data=data, chunks=(2, 2, 4, 4))
+
+    ds = lt_ctx.load("hdf5", path=filename)
+    partitions = list(ds.get_partitions())
+    assert len(partitions) > 1
+
+    # Without ROI
+    full = np.concatenate([p.get_macrotile().data for p in partitions], axis=0)
+    assert_allclose(full.reshape(data.shape), data)
+
+    # With ROI on signal-chunked dataset (previously failed assert len(tiling_scheme) == 1)
+    roi = np.zeros((8, 8), dtype=bool)
+    roi[0, 3] = True
+    roi[5, 2] = True
+    roi[7, 7] = True
+    roi_chunks = [p.get_macrotile(roi=roi) for p in partitions]
+    for p, m in zip(partitions, roi_chunks):
+        assert m.tile_slice == p.slice.adjust_for_roi(roi)
+    assert_allclose(np.concatenate([m.data for m in roi_chunks], axis=0), data[roi])
+
+
+@pytest.mark.parametrize(
+    "shape, sig_dims", [
+        ((8, 8, 6), 1),
+        ((4, 4, 3, 4, 5), 3),
+    ],
+)
+def test_hdf5_macrotile_sig_dims(lt_ctx, tmpdir_factory, shape, sig_dims):
+    datadir = tmpdir_factory.mktemp('data')
+    filename = os.path.join(datadir, f'macrotile-sig{sig_dims}.h5')
+    data = _mk_random(shape, dtype=np.float32)
+
+    with h5py.File(filename, "w") as f:
+        f.create_dataset("data", data=data)
+
+    sig_size = int(np.prod(shape[-sig_dims:]))
+    frame_bytes = sig_size * np.dtype(np.float32).itemsize
+    ds = lt_ctx.load("hdf5", path=filename, sig_dims=sig_dims, target_size=8 * frame_bytes)
+    partitions = list(ds.get_partitions())
+    assert len(partitions) > 1
+
+    full = []
+    for p in partitions:
+        m = p.get_macrotile()
+        assert m.tile_slice == p.slice
+        assert m.tile_slice.shape.sig.dims == sig_dims
+        full.append(m.data)
+    assert_allclose(np.concatenate(full, axis=0).reshape(shape), data)
+
+    roi = np.zeros(ds.shape.nav, dtype=bool)
+    roi[0, 1] = True
+    roi[-1, -1] = True
+    roi_parts = []
+    for p in partitions:
+        m = p.get_macrotile(roi=roi)
+        assert m.tile_slice == p.slice.adjust_for_roi(roi)
+        assert m.tile_slice.shape.sig.dims == sig_dims
+        roi_parts.append(m.data)
+    assert_allclose(np.concatenate(roi_parts, axis=0), data[roi])
 
 
 def test_hdf5_filters(local_cluster_ctx, lt_ctx, tmpdir_factory):
